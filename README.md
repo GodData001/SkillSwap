@@ -27,6 +27,18 @@ Open http://localhost:5173. Demo logins (after seeding), password `password123` 
 5. Log in again as the learner → *My requests → Outgoing* → **Lesson done** → rate it → **Confirm**.
 6. Learner 3 → 2 credits, Alice 3 → 4. *Profile → Credit history* shows both movements.
 
+## What if the learner never confirms?
+
+1. After the lesson, the teacher clicks **I taught this lesson** in *My requests → Incoming*.
+2. The learner has 3 days (`AUTO_CONFIRM_DAYS` in `config.ts`) to click **Lesson done** or **It didn't happen**.
+3. If the learner does nothing, the lesson is confirmed automatically and the teacher gets the credit.
+4. If the learner says it didn't happen, no credit moves. It stays reserved until the learner confirms after all
+   or the teacher cancels the lesson.
+
+**Before a public release, SkillSwap would need a moderator.** In step 4 the app cannot know who is telling the
+truth. A moderator would hear both sides and decide whether the credit goes to the teacher or back to the learner.
+This version is a course project and has no moderator role (see [Known limitations](#known-limitations)).
+
 ## Project layout
 
 ```
@@ -36,7 +48,7 @@ server/src
   config.ts       constants (port, signup credits, categories)
   db.ts           SQLite connection + CREATE TABLE statements
   auth.ts         password check, login tokens + requireAuth middleware
-  credits.ts      THE CORE FEATURE: balances, reserved credits, completeLesson()
+  credits.ts      THE CORE FEATURE: balances, reserved credits, completeLesson(), payOverdueLessons()
   validate.ts     small input validators
   errors.ts       HttpError (status code + message)
   types.ts        shared TypeScript types
@@ -73,7 +85,7 @@ The token is a random string checked against the `sessions` table. It stops work
 | DELETE | `/skills/:id` | yes | remove my skill (not if it has open requests) |
 | GET | `/requests` | yes | `{ incoming, outgoing }` |
 | POST | `/requests` | yes | ask for a lesson `{ skillId, message, proposedTime }` |
-| PATCH | `/requests/:id` | yes | `{ action: accept / decline / cancel / keep / complete }`; `complete` can add `rating` and `review` |
+| PATCH | `/requests/:id` | yes | `{ action: accept / decline / cancel / keep / taught / dispute / complete }`; `complete` can add `rating` and `review` |
 | GET | `/categories` | no | skill categories |
 | GET | `/health` | no | check that the API is running |
 
@@ -98,8 +110,10 @@ SkillSwap removes money from the equation. Everyone starts with 3 credits, so yo
 taught anything. Every lesson is worth 1 credit, whatever the subject, and after the first 3 the way to get
 more is to teach.
 
-## Checks
+## Known limitations
 
-```powershell
-npm run typecheck       # TypeScript check of server and client
-```
+- **No moderator.** If the teacher and learner disagree about whether a lesson happened, the app cannot know who
+  is right. The credit stays reserved, so a dishonest learner cannot spend it, but an honest teacher may stay unpaid.
+- **The lesson date is not checked.** The proposed time is free text, so a teacher can mark a lesson as taught too
+  early. The learner's protection is the 3 days to answer "It didn't happen".
+

@@ -5,7 +5,9 @@
 //  * A learner can only request a lesson if they have a credit that is not already
 //    promised to another open request ("available" credits).
 //  * When the learner confirms a lesson is complete: learner -1, teacher +1.
-import { LESSON_COST } from "./config";
+//  * If the teacher marked it as taught and the learner does not answer in time,
+//    the lesson is confirmed automatically (payOverdueLessons).
+import { AUTO_CONFIRM_DAYS, LESSON_COST } from "./config";
 import { db } from "./db";
 import { HttpError } from "./errors";
 
@@ -64,3 +66,26 @@ export const completeLesson = db.transaction(
     addCredits(teacherId, LESSON_COST, `Taught: ${skillTitle}`, requestId);
   }
 );
+
+/**
+ * Pay teachers whose learner never answered: marked as taught, not disputed, deadline passed.
+ * The learner still has the credit, because it stays reserved while the request is accepted.
+ * index.ts calls this when the server starts and then every minute.
+ */
+export function payOverdueLessons(): void {
+  const overdue = db
+    .prepare(
+      `SELECT id, learner_id AS learnerId, teacher_id AS teacherId, skill_title AS skillTitle
+       FROM requests
+       WHERE status = 'accepted' AND disputed = 0 AND taught_at <= datetime('now', ?)`
+    )
+    .all(`-${AUTO_CONFIRM_DAYS} days`) as { id: number; learnerId: number; teacherId: number; skillTitle: string }[];
+
+  for (const r of overdue) {
+    try {
+      completeLesson(r.id, r.learnerId, r.teacherId, r.skillTitle, null, ""); // no rating, no review
+    } catch (error) {
+      console.error(`Could not auto-confirm request ${r.id}:`, error); // keep going with the others
+    }
+  }
+}

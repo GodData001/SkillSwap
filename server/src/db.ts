@@ -57,6 +57,10 @@ db.exec(`
     review        TEXT NOT NULL DEFAULT '',
     -- 1 while the learner's wish to cancel an accepted lesson waits for the teacher's answer.
     cancel_requested INTEGER NOT NULL DEFAULT 0,
+    -- When the teacher said the lesson happened (NULL = not yet). Starts the auto-confirm countdown.
+    taught_at     TEXT,
+    -- 1 if the learner answered that the lesson did not happen. Stops the countdown.
+    disputed      INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -81,3 +85,5 @@ function addColumnIfMissing(table: string, column: string, definition: string): 
 }
 addColumnIfMissing("users", "contact", "TEXT NOT NULL DEFAULT ''");
 addColumnIfMissing("requests", "cancel_requested", "INTEGER NOT NULL DEFAULT 0");
+addColumnIfMissing("requests", "taught_at", "TEXT");
+addColumnIfMissing("requests", "disputed", "INTEGER NOT NULL DEFAULT 0");

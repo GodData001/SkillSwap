@@ -56,6 +56,9 @@ export interface LessonRequest {
   proposedTime: string;
   status: RequestStatus;
   cancelRequested: number; // 1 = the learner asked to cancel and the teacher has not answered yet
+  taughtAt: string | null; // when the teacher marked the lesson as taught
+  disputed: number; // 1 = the learner said the lesson did not happen
+  autoConfirmAt: string | null; // when the credit moves by itself (null = no countdown running)
   rating: number | null;
   review: string;
   createdAt: string;

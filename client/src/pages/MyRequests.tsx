@@ -8,7 +8,12 @@ import StatusBadge from "../components/StatusBadge";
 import type { LessonRequest } from "../types";
 
 type Tab = "incoming" | "outgoing";
-type Action = "accept" | "decline" | "cancel" | "keep" | "complete";
+type Action = "accept" | "decline" | "cancel" | "keep" | "taught" | "dispute" | "complete";
+
+/** The server sends UTC times like "2026-01-31 14:00:00". Show them in the user's own time zone. */
+function formatTime(utc: string): string {
+  return new Date(utc.replace(" ", "T") + "Z").toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
 
 export default function MyRequests() {
   const { refreshUser } = useAuth();
@@ -53,6 +58,10 @@ export default function MyRequests() {
     } catch (e) {
       setError(errorMessage(e));
     }
+  }
+
+  function dispute(id: number) {
+    if (window.confirm("Tell the teacher this lesson did not happen? You cannot undo this.")) act(id, "dispute");
   }
 
   if (loading) return <Loading />;
@@ -109,7 +118,13 @@ export default function MyRequests() {
                 )}
                 {tab === "incoming" && r.status === "accepted" && r.cancelRequested === 0 && (
                   <>
-                    <small className="muted">Waiting for the learner to confirm the lesson.</small>
+                    {r.disputed === 1 ? (
+                      <small className="muted">{r.learnerName} says this lesson did not happen. Contact them, or cancel the lesson.</small>
+                    ) : r.autoConfirmAt ? (
+                      <small className="muted">Waiting for {r.learnerName} to confirm. You are paid automatically on {formatTime(r.autoConfirmAt)}.</small>
+                    ) : (
+                      <button className="btn btn-small" onClick={() => act(r.id, "taught")}>I taught this lesson</button>
+                    )}
                     <button className="btn btn-outline btn-small" onClick={() => act(r.id, "cancel")}>Cancel lesson</button>
                   </>
                 )}
@@ -126,7 +141,16 @@ export default function MyRequests() {
                 {tab === "outgoing" && r.status === "pending" && (
                   <button className="btn btn-outline btn-small" onClick={() => act(r.id, "cancel")}>Cancel</button>
                 )}
-                {tab === "outgoing" && r.status === "accepted" && r.cancelRequested === 0 && (
+                {tab === "outgoing" && r.autoConfirmAt && (
+                  <>
+                    <small className="muted">{r.teacherName} says this lesson happened. If you do not answer, it is confirmed on {formatTime(r.autoConfirmAt)}.</small>
+                    <button className="btn btn-outline btn-small" onClick={() => dispute(r.id)}>It didn't happen</button>
+                  </>
+                )}
+                {tab === "outgoing" && r.status === "accepted" && r.disputed === 1 && (
+                  <small className="muted">You said this lesson did not happen. Your credit stays reserved until you confirm or the teacher cancels.</small>
+                )}
+                {tab === "outgoing" && r.status === "accepted" && r.cancelRequested === 0 && !r.autoConfirmAt && (
                   <button className="btn btn-outline btn-small" onClick={() => act(r.id, "cancel")}>Ask to cancel</button>
                 )}
                 {tab === "outgoing" && r.status === "accepted" && r.cancelRequested === 1 && (

@@ -1,4 +1,4 @@
-// Routes: ask for a lesson, list my requests, accept / decline / cancel / keep / complete.
+// Routes: ask for a lesson, list my requests, accept / decline / cancel / keep / taught / dispute / complete.
 //
 // Request life cycle:
 //
@@ -10,8 +10,14 @@
 // Cancelling an accepted lesson: the teacher can do it at once (only the teacher loses by it).
 // The learner can only ASK; the teacher then approves ("cancel") or refuses ("keep"). Otherwise a
 // learner could take the lesson and cancel it to get the credit back.
+//
+// Getting paid: the teacher marks an accepted lesson as "taught". The learner then confirms ("complete")
+// or answers that it did not happen ("dispute"). If the learner stays silent for AUTO_CONFIRM_DAYS,
+// payOverdueLessons() in credits.ts completes it. After a dispute the credit stays reserved until
+// the learner confirms after all or the teacher cancels.
 import { Router } from "express";
 import { currentUserId, requireAuth } from "../auth";
+import { AUTO_CONFIRM_DAYS } from "../config";
 import { completeLesson, getAvailable } from "../credits";
 import { db } from "../db";
 import { HttpError } from "../errors";
@@ -29,10 +35,13 @@ interface RequestRow {
   teacherId: number;
   status: RequestStatus;
   cancelRequested: number; // SQLite has no boolean type: 0 or 1
+  taughtAt: string | null;
+  disputed: number; // 0 or 1
 }
 
 // A request joined with both people's names.
 // Contact info is only filled in while the lesson is accepted.
+// autoConfirmAt is only filled in while the countdown is running.
 const REQUEST_SELECT = `
   SELECT r.id, r.skill_id AS skillId, r.skill_title AS skillTitle,
          r.learner_id AS learnerId, l.name AS learnerName,
@@ -40,7 +49,9 @@ const REQUEST_SELECT = `
          CASE WHEN r.status = 'accepted' THEN l.contact ELSE '' END AS learnerContact,
          CASE WHEN r.status = 'accepted' THEN t.contact ELSE '' END AS teacherContact,
          r.message, r.proposed_time AS proposedTime, r.status,
-         r.cancel_requested AS cancelRequested,
+         r.cancel_requested AS cancelRequested, r.taught_at AS taughtAt, r.disputed,
+         CASE WHEN r.status = 'accepted' AND r.disputed = 0
+              THEN datetime(r.taught_at, '+${AUTO_CONFIRM_DAYS} days') END AS autoConfirmAt,
          r.rating, r.review, r.created_at AS createdAt, r.updated_at AS updatedAt
   FROM requests r
   JOIN users l ON l.id = r.learner_id
@@ -91,7 +102,7 @@ router.post("/", (req, res) => {
   res.status(201).json({ request: created });
 });
 
-// PATCH /api/requests/:id  body: { action: "accept" | "decline" | "cancel" | "keep" | "complete", rating?, review? }
+// PATCH /api/requests/:id  body: { action: "accept" | "decline" | "cancel" | "keep" | "taught" | "dispute" | "complete", rating?, review? }
 router.patch("/:id", (req, res) => {
   const userId = currentUserId(req);
   const id = parseId(req.params.id);
@@ -101,7 +112,8 @@ router.patch("/:id", (req, res) => {
   const row = db
     .prepare(
       `SELECT id, skill_id AS skillId, skill_title AS skillTitle, learner_id AS learnerId,
-              teacher_id AS teacherId, status, cancel_requested AS cancelRequested
+              teacher_id AS teacherId, status, cancel_requested AS cancelRequested,
+              taught_at AS taughtAt, disputed
        FROM requests WHERE id = ?`
     )
     .get(id) as RequestRow | undefined;
@@ -128,6 +140,9 @@ router.patch("/:id", (req, res) => {
     if (isLearner && row.status === "accepted") {
       // The learner cannot end an accepted lesson alone: the request stays accepted until the teacher answers.
       if (row.cancelRequested) throw new HttpError(409, "You already asked to cancel this lesson.");
+      if (row.taughtAt && !row.disputed) {
+        throw new HttpError(409, "The teacher marked this lesson as taught. Confirm it or say it did not happen.");
+      }
       db.prepare("UPDATE requests SET cancel_requested = 1, updated_at = datetime('now') WHERE id = ?").run(id);
     } else {
       db.prepare("UPDATE requests SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?").run(id);
@@ -139,8 +154,22 @@ router.patch("/:id", (req, res) => {
       throw new HttpError(409, "There is no cancel request to answer.");
     }
     db.prepare("UPDATE requests SET cancel_requested = 0, updated_at = datetime('now') WHERE id = ?").run(id);
+  } else if (action === "taught") {
+    // The teacher says the lesson happened. This only starts the countdown, no credit moves yet.
+    if (!isTeacher) throw new HttpError(403, "Only the teacher can do this.");
+    if (row.status !== "accepted") throw new HttpError(409, "Only accepted lessons can be marked as taught.");
+    if (row.cancelRequested) throw new HttpError(409, "Answer the learner's cancel request first.");
+    if (row.taughtAt) throw new HttpError(409, "You already marked this lesson as taught.");
+    db.prepare("UPDATE requests SET taught_at = datetime('now'), updated_at = datetime('now') WHERE id = ?").run(id);
+  } else if (action === "dispute") {
+    // The learner says the lesson did not happen. This stops the countdown.
+    if (!isLearner) throw new HttpError(403, "Only the learner can do this.");
+    if (row.status !== "accepted" || !row.taughtAt || row.disputed) {
+      throw new HttpError(409, "There is no taught lesson to dispute.");
+    }
+    db.prepare("UPDATE requests SET disputed = 1, updated_at = datetime('now') WHERE id = ?").run(id);
   } else if (action === "complete") {
-    // The LEARNER confirms the lesson happened. That way a teacher cannot give themselves credits.
+    // The LEARNER confirms the lesson happened. That way a teacher cannot take the credit at once.
     if (!isLearner) throw new HttpError(403, "Only the learner can confirm a lesson was completed.");
     if (row.status !== "accepted") throw new HttpError(409, "Only accepted requests can be completed.");
 
@@ -154,7 +183,7 @@ router.patch("/:id", (req, res) => {
     const review = optStr(body, "review", "Review", 500);
     completeLesson(row.id, row.learnerId, row.teacherId, row.skillTitle, rating, review);
   } else {
-    throw new HttpError(400, "Action must be accept, decline, cancel, keep or complete.");
+    throw new HttpError(400, "Action must be accept, decline, cancel, keep, taught, dispute or complete.");
   }
 
   const updated = db.prepare(`${REQUEST_SELECT} WHERE r.id = ?`).get(id);
